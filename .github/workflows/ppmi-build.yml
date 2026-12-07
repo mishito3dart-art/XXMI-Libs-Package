@@ -1,0 +1,132 @@
+name: PPMI build (v1.3.3)
+
+# Builds XXMI v1.3.3 plus the PPMI shader lookup lock fix whenever this branch
+# is pushed, and publishes the DLLs as a prerelease.
+
+on:
+  push:
+    branches:
+      - ppmi-v1.3.3-shader-lock
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ppmi-build-v133
+  cancel-in-progress: true
+
+env:
+  PPMI_VERSION: v1.3.3.1
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate version header
+        shell: pwsh
+        run: |
+          $ws = $env:GITHUB_WORKSPACE
+          $log = Join-Path $ws "ppmi-logs/1-version.log"
+          New-Item -ItemType Directory -Force (Join-Path $ws "ppmi-logs") | Out-Null
+          try {
+            # generate-version.ps1 reads the tag from git; create it locally only.
+            git -C $ws tag -f "${{ env.PPMI_VERSION }}" HEAD
+            & (Join-Path $ws "tools/generate-version.ps1") -VersionFile (Join-Path $ws "version.h") -OutputFile (Join-Path $ws "version.generated.h") -Tag "${{ env.PPMI_VERSION }}" *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+            Set-Location $ws
+            if (!(Test-Path -LiteralPath (Join-Path $ws "version.generated.h"))) { throw "version.generated.h was not created" }
+          } catch {
+            "PPMI-STEP-ERROR: $($_ | Out-String)" | Tee-Object -FilePath $log -Append
+            throw
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: Add MSBuild for VS2022 to PATH
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+
+      - name: Build solution
+        shell: pwsh
+        run: |
+          $ws = $env:GITHUB_WORKSPACE
+          $log = Join-Path $ws "ppmi-logs/2-build.log"
+          try {
+            msbuild StereoVisionHacks.sln -property:Configuration="Zip Release" -property:Platform=x64 -target:rebuild -verbosity:minimal *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            if ($code) { throw "msbuild failed with exit code $code" }
+            if (!(Get-ChildItem -Path (Join-Path $ws "x64/Zip Release") -Filter "d3d11.dll" -File -ErrorAction SilentlyContinue)) { throw "d3d11.dll was not built" }
+          } catch {
+            "PPMI-STEP-ERROR: $($_ | Out-String)" | Tee-Object -FilePath $log -Append
+            throw
+          }
+
+      - name: Package DLLs
+        shell: pwsh
+        env:
+          PACKAGE_NAME: XXMI-PACKAGE-${{ env.PPMI_VERSION }}-ppmi.zip
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dll_files = Get-ChildItem -Path './x64/Zip Release' -Filter '*.dll' -File
+          if (!$dll_files) { throw "No DLLs were produced." }
+          Compress-Archive -Path $dll_files.FullName -DestinationPath $env:PACKAGE_NAME -Force
+
+      # The Actions log API is not reachable from the session that maintains this
+      # branch, so on failure the useful lines are re-emitted as annotations.
+      - name: Report failure as annotations
+        if: failure()
+        shell: pwsh
+        run: |
+          $logs = Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE "ppmi-logs") -Filter *.log -ErrorAction SilentlyContinue | Sort-Object Name
+          if (!$logs) { Write-Output "::error title=PPMI::No logs were written"; exit 0 }
+          $last = $logs[-1]
+          $lines = Get-Content $last.FullName
+          $errs = $lines | Select-String -Pattern 'PPMI-STEP-ERROR| error |error [A-Z]+[0-9]+|fatal|failed|exception|not found' | Select-Object -First 30 | ForEach-Object { $_.Line.Trim() }
+          $tail = $lines | Select-Object -Last 40
+          $enc = { param($t) ($t -join "`n").Replace('%','%25').Replace("`r",'').Replace("`n",'%0A') }
+          Write-Output ("::error title=PPMI " + $last.Name + " (errores)::" + (& $enc $errs))
+          Write-Output ("::error title=PPMI " + $last.Name + " (final)::" + (& $enc $tail))
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ppmi-package
+          path: ./XXMI-PACKAGE-*.zip
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: ppmi-package
+          path: ./dist
+
+      - name: Create prerelease and upload ZIP
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.PPMI_VERSION }}-ppmi
+          target_commitish: ${{ github.sha }}
+          name: ${{ env.PPMI_VERSION }} PPMI (XXMI 1.3.3 + shader lookup lock fix)
+          body: |
+            XXMI v1.3.3 con el candado en las consultas de G->mShaders y G->mShaderBindingsCache
+            (evita el crash 0xC0000005 en HackerContext::SetShader de Petit Planet).
+            Commit: ${{ github.sha }}
+          prerelease: true
+          files: dist/XXMI-PACKAGE-*.zip
+          fail_on_unmatched_files: true
+          overwrite_files: true
