@@ -2459,14 +2459,14 @@ STDMETHODIMP_(void) HackerContext::SetShader(THIS_
 		//
 		// grumble grumble this optimisation caught me out *TWICE* grumble grumble -DSS
 		if (!G->mShaderOverrideMap.empty() || !shader_regex_groups.empty() || (G->hunting == HUNTING_MODE_ENABLED)) {
-			ShaderMap::iterator i = lookup_shader_hash(pShader);
-			if (i != G->mShaders.end()) {
-				*currentShaderHash = i->second;
+			UINT64 found_hash;
+			if (lookup_shader_hash_safe(pShader, &found_hash)) {
+				*currentShaderHash = found_hash;
 				LogDebug("  shader found: handle = %p, hash = %016I64x\n", *currentShaderHandle, *currentShaderHash);
 
 				if ((G->hunting == HUNTING_MODE_ENABLED) && visitedShaders) {
 					EnterCriticalSectionPretty(&G->mCriticalSection);
-					visitedShaders->insert(i->second);
+					visitedShaders->insert(found_hash);
 					LeaveCriticalSection(&G->mCriticalSection);
 				}
 			}
