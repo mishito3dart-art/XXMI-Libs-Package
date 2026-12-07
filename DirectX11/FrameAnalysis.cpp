@@ -2636,10 +2636,7 @@ void FrameAnalysisContext::DumpTextures(bool compute)
 			_DumpTextures('g', compute, views, nullptr);
 		}
 		if (mCurrentPixelShader) {
-			ShaderBindings* bindings = nullptr;
-			auto it = G->mShaderBindingsCache.find(mCurrentPixelShader);
-			if (it != G->mShaderBindingsCache.end())
-				bindings = &it->second;
+			ShaderBindings* bindings = lookup_shader_bindings_safe(mCurrentPixelShader);
 			GetPassThroughOrigContext1()->PSGetShaderResources(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, views);
 			_DumpTextures('p', compute, views, bindings);
 		}

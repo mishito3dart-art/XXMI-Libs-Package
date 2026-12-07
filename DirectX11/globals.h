@@ -798,6 +798,38 @@ static inline ShaderMap::iterator lookup_shader_hash(ID3D11DeviceChild *shader)
 	return Profiling::lookup_map(G->mShaders, shader, &Profiling::shader_hash_lookup_overhead);
 }
 
+// Thread-safe variants of the lookups above.
+//
+// Some games (e.g. Petit Planet, Unity 2022.3) create shaders on a worker
+// thread while the render thread is binding them. CreateShader inserts into
+// G->mShaders under G->mCriticalSection and CacheShaderBindings inserts into
+// G->mShaderBindingsCache under G->mShaderBindingsLock, but these maps used
+// to be read without the lock. If an insert rehashed the map at the same
+// time, the reader walked a freed bucket array and crashed with an access
+// violation in HackerContext::SetShader.
+//
+// The value is copied out while the lock is held so no iterator escapes it.
+// Returning a pointer into mShaderBindingsCache is fine: unordered_map nodes
+// are never moved by a rehash and entries are never erased.
+static inline bool lookup_shader_hash_safe(ID3D11DeviceChild *shader, UINT64 *hash)
+{
+	CriticalSectionGuard(&G->mCriticalSection);
+	ShaderMap::iterator i = lookup_shader_hash(shader);
+	if (i == G->mShaders.end())
+		return false;
+	*hash = i->second;
+	return true;
+}
+
+static inline ShaderBindings *lookup_shader_bindings_safe(UINT64 hash)
+{
+	CriticalSectionGuard(&G->mShaderBindingsLock);
+	auto it = G->mShaderBindingsCache.find(hash);
+	if (it == G->mShaderBindingsCache.end())
+		return nullptr;
+	return &it->second;
+}
+
 static inline ShaderReloadMap::iterator lookup_reloaded_shader(ID3D11DeviceChild *shader)
 {
 	return Profiling::lookup_map(G->mReloadedShaders, shader, &Profiling::shader_reload_lookup_overhead);
