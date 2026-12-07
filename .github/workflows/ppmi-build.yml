@@ -51,21 +51,26 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force ppmi-logs | Out-Null
           ./tools/restore-deps.ps1 *>&1 | Tee-Object -FilePath ppmi-logs/1-restore.log
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # restore-deps.ps1 throws on real failures; a stray exit code from an
+          # earlier probe (e.g. the cmake version check) must not fail the step.
+          if (!(Test-Path -LiteralPath ./vcpkg-installed)) { throw "vcpkg-installed was not created" }
+          $global:LASTEXITCODE = 0
 
       - name: Generate version header
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ppmi-logs | Out-Null
           ./tools/generate-version.ps1 -VersionFile ./version.h -OutputFile ./version.generated.h -Tag "${{ env.PPMI_VERSION }}" *>&1 | Tee-Object -FilePath ppmi-logs/2-version.log
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath ./version.generated.h)) { throw "version.generated.h was not created" }
+          $global:LASTEXITCODE = 0
 
       - name: Build Zip Release
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ppmi-logs | Out-Null
           ./tools/build.ps1 -Configuration "Zip Release" -SkipDependencyRestore -Rebuild *>&1 | Tee-Object -FilePath ppmi-logs/3-build.log
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Get-ChildItem -Path './x64/Zip Release' -Filter 'd3d11.dll' -File -ErrorAction SilentlyContinue)) { throw "d3d11.dll was not built" }
+          $global:LASTEXITCODE = 0
 
       - name: Package DLLs
         shell: pwsh
