@@ -48,15 +48,24 @@ jobs:
         shell: pwsh
         env:
           VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite"
-        run: ./tools/restore-deps.ps1
+        run: |
+          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
+          ./tools/restore-deps.ps1 *>&1 | Tee-Object -FilePath ppmi-logs/1-restore.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Generate version header
         shell: pwsh
-        run: ./tools/generate-version.ps1 -VersionFile ./version.h -OutputFile ./version.generated.h -Tag "${{ env.PPMI_VERSION }}"
+        run: |
+          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
+          ./tools/generate-version.ps1 -VersionFile ./version.h -OutputFile ./version.generated.h -Tag "${{ env.PPMI_VERSION }}" *>&1 | Tee-Object -FilePath ppmi-logs/2-version.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build Zip Release
         shell: pwsh
-        run: ./tools/build.ps1 -Configuration "Zip Release" -SkipDependencyRestore -Rebuild
+        run: |
+          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
+          ./tools/build.ps1 -Configuration "Zip Release" -SkipDependencyRestore -Rebuild *>&1 | Tee-Object -FilePath ppmi-logs/3-build.log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Package DLLs
         shell: pwsh
@@ -67,6 +76,22 @@ jobs:
           $dll_files = Get-ChildItem -Path './x64/Zip Release' -Filter '*.dll' -File
           if (!$dll_files) { throw "No DLLs were produced." }
           Compress-Archive -Path $dll_files.FullName -DestinationPath $env:PACKAGE_NAME -Force
+
+      # The Actions log API is not reachable from the session that maintains this
+      # branch, so on failure the useful lines are re-emitted as annotations.
+      - name: Report failure as annotations
+        if: failure()
+        shell: pwsh
+        run: |
+          $logs = Get-ChildItem ppmi-logs -Filter *.log -ErrorAction SilentlyContinue | Sort-Object Name
+          if (!$logs) { Write-Output "::error title=PPMI::No logs were written (failed before restore)"; exit 0 }
+          $last = $logs[-1]
+          $lines = Get-Content $last.FullName
+          $errs = $lines | Select-String -Pattern ' error |error [A-Z]+[0-9]+|fatal|failed|exception|not found' | Select-Object -First 30 | ForEach-Object { $_.Line.Trim() }
+          $tail = $lines | Select-Object -Last 40
+          $enc = { param($t) ($t -join "`n").Replace('%','%25').Replace("`r",'').Replace("`n",'%0A') }
+          Write-Output ("::error title=PPMI " + $last.Name + " (errores)::" + (& $enc $errs))
+          Write-Output ("::error title=PPMI " + $last.Name + " (final)::" + (& $enc $tail))
 
       - name: Upload package
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
