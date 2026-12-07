@@ -49,27 +49,49 @@ jobs:
         env:
           VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-binary-cache,readwrite"
         run: |
-          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
-          ./tools/restore-deps.ps1 *>&1 | Tee-Object -FilePath ppmi-logs/1-restore.log
-          # restore-deps.ps1 throws on real failures; a stray exit code from an
-          # earlier probe (e.g. the cmake version check) must not fail the step.
-          if (!(Test-Path -LiteralPath ./vcpkg-installed)) { throw "vcpkg-installed was not created" }
+          $ws = $env:GITHUB_WORKSPACE
+          $log = Join-Path $ws "ppmi-logs/1-restore.log"
+          New-Item -ItemType Directory -Force (Join-Path $ws "ppmi-logs") | Out-Null
+          try {
+            & (Join-Path $ws "tools/restore-deps.ps1") *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+            Set-Location $ws
+            if (!(Test-Path -LiteralPath (Join-Path $ws "vcpkg-installed"))) { throw "vcpkg-installed was not created" }
+          } catch {
+            "PPMI-STEP-ERROR: $($_ | Out-String)" | Tee-Object -FilePath $log -Append
+            throw
+          }
           $global:LASTEXITCODE = 0
 
       - name: Generate version header
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
-          ./tools/generate-version.ps1 -VersionFile ./version.h -OutputFile ./version.generated.h -Tag "${{ env.PPMI_VERSION }}" *>&1 | Tee-Object -FilePath ppmi-logs/2-version.log
-          if (!(Test-Path -LiteralPath ./version.generated.h)) { throw "version.generated.h was not created" }
+          $ws = $env:GITHUB_WORKSPACE
+          $log = Join-Path $ws "ppmi-logs/2-version.log"
+          New-Item -ItemType Directory -Force (Join-Path $ws "ppmi-logs") | Out-Null
+          try {
+            & (Join-Path $ws "tools/generate-version.ps1") -VersionFile (Join-Path $ws "version.h") -OutputFile (Join-Path $ws "version.generated.h") -Tag "${{ env.PPMI_VERSION }}" *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+            Set-Location $ws
+            if (!(Test-Path -LiteralPath (Join-Path $ws "version.generated.h"))) { throw "version.generated.h was not created" }
+          } catch {
+            "PPMI-STEP-ERROR: $($_ | Out-String)" | Tee-Object -FilePath $log -Append
+            throw
+          }
           $global:LASTEXITCODE = 0
 
       - name: Build Zip Release
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force ppmi-logs | Out-Null
-          ./tools/build.ps1 -Configuration "Zip Release" -SkipDependencyRestore -Rebuild *>&1 | Tee-Object -FilePath ppmi-logs/3-build.log
-          if (!(Get-ChildItem -Path './x64/Zip Release' -Filter 'd3d11.dll' -File -ErrorAction SilentlyContinue)) { throw "d3d11.dll was not built" }
+          $ws = $env:GITHUB_WORKSPACE
+          $log = Join-Path $ws "ppmi-logs/3-build.log"
+          New-Item -ItemType Directory -Force (Join-Path $ws "ppmi-logs") | Out-Null
+          try {
+            & (Join-Path $ws "tools/build.ps1") -Configuration "Zip Release" -SkipDependencyRestore -Rebuild *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+            Set-Location $ws
+            if (!(Get-ChildItem -Path (Join-Path $ws "x64/Zip Release") -Filter "d3d11.dll" -File -ErrorAction SilentlyContinue)) { throw "d3d11.dll was not built" }
+          } catch {
+            "PPMI-STEP-ERROR: $($_ | Out-String)" | Tee-Object -FilePath $log -Append
+            throw
+          }
           $global:LASTEXITCODE = 0
 
       - name: Package DLLs
@@ -88,11 +110,11 @@ jobs:
         if: failure()
         shell: pwsh
         run: |
-          $logs = Get-ChildItem ppmi-logs -Filter *.log -ErrorAction SilentlyContinue | Sort-Object Name
+          $logs = Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE "ppmi-logs") -Filter *.log -ErrorAction SilentlyContinue | Sort-Object Name
           if (!$logs) { Write-Output "::error title=PPMI::No logs were written (failed before restore)"; exit 0 }
           $last = $logs[-1]
           $lines = Get-Content $last.FullName
-          $errs = $lines | Select-String -Pattern ' error |error [A-Z]+[0-9]+|fatal|failed|exception|not found' | Select-Object -First 30 | ForEach-Object { $_.Line.Trim() }
+          $errs = $lines | Select-String -Pattern 'PPMI-STEP-ERROR| error |error [A-Z]+[0-9]+|fatal|failed|exception|not found' | Select-Object -First 30 | ForEach-Object { $_.Line.Trim() }
           $tail = $lines | Select-Object -Last 40
           $enc = { param($t) ($t -join "`n").Replace('%','%25').Replace("`r",'').Replace("`n",'%0A') }
           Write-Output ("::error title=PPMI " + $last.Name + " (errores)::" + (& $enc $errs))
