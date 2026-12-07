@@ -69,6 +69,8 @@ jobs:
           $log = Join-Path $ws "ppmi-logs/2-version.log"
           New-Item -ItemType Directory -Force (Join-Path $ws "ppmi-logs") | Out-Null
           try {
+            # generate-version.ps1 reads the tag from git; create it locally only.
+            git -C $ws tag -f "${{ env.PPMI_VERSION }}" HEAD
             & (Join-Path $ws "tools/generate-version.ps1") -VersionFile (Join-Path $ws "version.h") -OutputFile (Join-Path $ws "version.generated.h") -Tag "${{ env.PPMI_VERSION }}" *>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
             Set-Location $ws
             if (!(Test-Path -LiteralPath (Join-Path $ws "version.generated.h"))) { throw "version.generated.h was not created" }
